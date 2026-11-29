@@ -6,6 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 from joplin_mcp import note_view
+from joplin_mcp.config import get_config
 from joplin_mcp.fastmcp_server import (
     ItemType,
     JoplinIdType,
@@ -54,9 +55,19 @@ async def restore_from_trash(
 
     if item_type == "note":
         client = get_joplin_client()
+        if get_config().has_notebook_allowlist:
+            note = client.get_note(item_id, fields="id,parent_id")
+            notebook_resolver.validate_access(
+                getattr(note, "parent_id", ""),
+                allowlist_entries=get_config().notebook_allowlist,
+            )
         note_view.modify_note(client, item_id, deleted_time=0)
         return format_restore_success(ItemType.note, item_id)
     elif item_type == "notebook":
+        if get_config().has_notebook_allowlist:
+            notebook_resolver.validate_access(
+                item_id, allowlist_entries=get_config().notebook_allowlist
+            )
         notebook_resolver.modify_notebook(item_id, deleted_time=0)
         return format_restore_success(ItemType.notebook, item_id)
     else:
