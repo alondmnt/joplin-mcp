@@ -69,7 +69,7 @@ Search results return IDs — use those IDs in subsequent calls.
 `tag_note` fails if the tag doesn't exist. Before tagging multiple notes:
 
 1. `create_tag("my-tag")` — create it first (idempotent if it already exists)
-2. Then loop: `tag_note(note_id, "my-tag")` for each note
+2. `tag_note([id1, id2], "my-tag")` — tag all notes in one call
 
 ## Workflow recipes
 
@@ -92,15 +92,14 @@ create_note("Title", notebook_name="Sub", body="...")
 ### Bulk-tag notes from search
 
 ```
-create_tag("project-x")              # ensure tag exists first
-find_notes("project x")              # get note IDs
-tag_note(id1, "project-x")           # tag each result
-tag_note(id2, "project-x")
+create_tag("project-x")                           # ensure tag exists first
+find_notes("project x")                           # get note IDs
+tag_note([id1, id2, id3], "project-x")            # tag all at once (cartesian product)
 ```
 
 ### Move a note to a different notebook
 
 ```
-list_notebooks()                      # find target notebook ID
-update_note(note_id, notebook_id="<target_hex_id>")
+update_note(note_id, notebook_name="Archive")       # by name
+update_note(note_id, notebook_name="Projects/Work") # by path
 ```
