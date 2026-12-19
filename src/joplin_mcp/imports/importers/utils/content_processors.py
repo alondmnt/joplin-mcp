@@ -127,97 +127,20 @@ def html_to_markdown(html_content: str, title: Optional[str] = None) -> str:
     Returns:
         Markdown content
     """
-    try:
-        import markdownify
-        from bs4 import BeautifulSoup
-        
-        # Parse HTML content
-        soup = BeautifulSoup(html_content, "html.parser")
-        
-        # Remove script and style tags for security
-        for tag in soup.find_all(["script", "style"]):
-            tag.decompose()
-        
-        # Convert to Markdown
-        markdown = markdownify.markdownify(
-            str(soup),
-            heading_style="ATX",  # Use # style headers
-            bullets="-",  # Use - for bullets
-            strip=["script", "style"],  # Strip these elements
-        )
-        
-        # Clean up the markdown
-        markdown = clean_markdown(markdown)
-        
-        # Add title if not already present and title provided
-        if title and not markdown.strip().startswith("#"):
-            markdown = f"# {title}\n\n{markdown}"
-        
-        return markdown.strip()
-        
-    except ImportError:
-        # Fallback when markdownify/BeautifulSoup not available
-        return _html_to_markdown_fallback(html_content, title)
+    from bs4 import BeautifulSoup
+    from markdownify import markdownify
 
+    soup = BeautifulSoup(html_content, "html.parser")
+    for tag in soup.find_all(["script", "style"]):
+        tag.decompose()
 
-def _html_to_markdown_fallback(html_content: str, title: Optional[str] = None) -> str:
-    """Fallback HTML to Markdown conversion without external dependencies."""
-    content = html_content
-    
-    # Add warning comment
-    result = "<!-- Note: HTML converted using fallback method. Install beautifulsoup4 and markdownify for better conversion -->\n\n"
-    
-    if title:
-        result += f"# {title}\n\n"
-    
-    # Remove script and style content
-    content = re.sub(
-        r"<script[^>]*>.*?</script>", "", content, flags=re.DOTALL | re.IGNORECASE
-    )
-    content = re.sub(
-        r"<style[^>]*>.*?</style>", "", content, flags=re.DOTALL | re.IGNORECASE
-    )
-    
-    # Convert headers
-    content = re.sub(r"<h1[^>]*>(.*?)</h1>", r"# \1", content, flags=re.IGNORECASE)
-    content = re.sub(r"<h2[^>]*>(.*?)</h2>", r"## \1", content, flags=re.IGNORECASE)
-    content = re.sub(r"<h3[^>]*>(.*?)</h3>", r"### \1", content, flags=re.IGNORECASE)
-    content = re.sub(r"<h4[^>]*>(.*?)</h4>", r"#### \1", content, flags=re.IGNORECASE)
-    content = re.sub(r"<h5[^>]*>(.*?)</h5>", r"##### \1", content, flags=re.IGNORECASE)
-    content = re.sub(r"<h6[^>]*>(.*?)</h6>", r"###### \1", content, flags=re.IGNORECASE)
-    
-    # Convert paragraphs
-    content = re.sub(r"<p[^>]*>(.*?)</p>", r"\1\n\n", content, flags=re.DOTALL | re.IGNORECASE)
-    
-    # Convert line breaks
-    content = re.sub(r"<br[^>]*>", "\n", content, flags=re.IGNORECASE)
-    
-    # Convert bold and italic
-    content = re.sub(r"<(strong|b)[^>]*>(.*?)</\1>", r"**\2**", content, flags=re.IGNORECASE)
-    content = re.sub(r"<(em|i)[^>]*>(.*?)</\1>", r"*\2*", content, flags=re.IGNORECASE)
-    
-    # Convert links
-    content = re.sub(
-        r'<a[^>]*href=["\']([^"\']*)["\'][^>]*>(.*?)</a>',
-        r"[\2](\1)",
-        content,
-        flags=re.IGNORECASE,
-    )
-    
-    # Convert lists (basic)
-    content = re.sub(r"<li[^>]*>(.*?)</li>", r"- \1", content, flags=re.DOTALL | re.IGNORECASE)
-    content = re.sub(r"<[uo]l[^>]*>", "", content, flags=re.IGNORECASE)
-    content = re.sub(r"</[uo]l>", "", content, flags=re.IGNORECASE)
-    
-    # Remove remaining HTML tags
-    content = re.sub(r"<[^>]+>", "", content)
-    
-    # Clean up whitespace
-    content = re.sub(r"\n\s*\n\s*\n", "\n\n", content)
-    content = re.sub(r"[ \t]+", " ", content)
-    
-    result += content.strip()
-    return result
+    markdown = markdownify(str(soup), heading_style="ATX", bullets="-")
+    markdown = clean_markdown(markdown)
+
+    if title and not markdown.strip().startswith("#"):
+        markdown = f"# {title}\n\n{markdown}"
+
+    return markdown.strip()
 
 
 def csv_to_markdown_table(csv_content: str, title: Optional[str] = None, delimiter: str = ",") -> str:
