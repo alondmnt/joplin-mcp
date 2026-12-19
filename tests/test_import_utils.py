@@ -392,8 +392,14 @@ class TestHtmlToMarkdown:
         html = '<a href="https://example.com">Link Text</a>'
         markdown = html_to_markdown(html)
 
-        assert "Link Text" in markdown
-        assert "example.com" in markdown or "[Link Text]" in markdown
+        assert markdown == "[Link Text](https://example.com)"
+
+    def test_excludes_script_and_style_content(self):
+        from joplin_mcp.imports.importers.utils.content_processors import html_to_markdown
+
+        html = "<style>hidden styles</style><script>hidden script</script ><p>Visible</p>"
+
+        assert html_to_markdown(html) == "Visible"
 
     def test_handles_empty_html(self):
         """Should handle empty HTML gracefully."""
