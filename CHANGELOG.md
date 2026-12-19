@@ -1,3 +1,14 @@
+# [v0.10.1](https://github.com/alondmnt/joplin-mcp/releases/tag/v0.10.1)
+*Released on 2026-12-20*
+
+## Security
+
+- Fixed a path traversal issue when importing JEX archives. The importer checks every entry before writing any files and rejects unsafe paths, links and special files. Users who enable `import_from_file` should upgrade before importing untrusted JEX files. Thanks to [Ugur Celik (@ucsurf)](https://github.com/ucsurf) for reporting the issue.
+
+## Documentation
+
+- Corrected notebook parameter names and bulk-tagging examples in the Joplin skill. Thanks to [@ibrmora](https://github.com/ibrmora) for [#74](https://github.com/alondmnt/joplin-mcp/pull/74).
+
 # [v0.10.0](https://github.com/alondmnt/joplin-mcp/releases/tag/v0.10.0)
 *Released on 2026-09-12*
 
