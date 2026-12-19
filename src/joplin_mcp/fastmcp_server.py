@@ -777,7 +777,7 @@ MESSAGE: Joplin server connection successful"""
         return f"""OPERATION: PING_JOPLIN
 STATUS: FAILED
 CONNECTION: FAILED
-ERROR: {str(e)}
+ERROR: {_sanitise_error(str(e))}
 MESSAGE: Unable to reach Joplin server - check connection settings"""
 
 
@@ -926,7 +926,7 @@ def main(
                 force_json_post=True,
             )
 
-        elif t in {"http", "http-streamable"}:
+        elif t in {"http", "streamable-http", "http-streamable"}:
             logger.info(f"Starting FastMCP server with HTTP (Streamable HTTP) on {host}:{port}{path}")
             mcp.run(transport="http", host=host, port=port, path=path, log_level=log_level)
 
@@ -939,8 +939,7 @@ def main(
             mcp.run(transport="stdio")
 
         else:
-            logger.warning(f"Unknown transport {transport!r}; falling back to STDIO")
-            mcp.run(transport="stdio")
+            raise ValueError(f"Unknown transport: {transport!r}")
 
     except Exception as e:
         logger.error(f"Failed to start FastMCP Joplin server: {e}")

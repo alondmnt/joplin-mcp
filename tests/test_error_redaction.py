@@ -7,15 +7,61 @@ TypeScript stack-trace lines. with_client_error_handling must scrub all
 three before the message reaches MCP clients or logs.
 """
 
+from unittest.mock import MagicMock, patch
+
 import pytest
+import requests
+from joppy.client_api import ClientApi
 
 from joplin_mcp.fastmcp_server import (
     _sanitise_error,
+    ping_joplin,
     with_client_error_handling,
 )
 
-
 FAKE_TOKEN = "e624dc5b38b4eb06f65dbb85935a19250509d8e63d6369fef391bb76ce93626d"
+
+
+class TestPingErrorRedaction:
+    """Ping reports failures directly and must redact them as tool errors do."""
+
+    @pytest.mark.asyncio
+    async def test_http_failure_redacts_real_joppy_request_url(self):
+        client = ClientApi(token=FAKE_TOKEN, url="http://localhost:41184")
+        response = requests.Response()
+        response.status_code = 503
+        response.url = f"http://localhost:41184/ping?token={FAKE_TOKEN}"
+        response._content = b"Service unavailable"
+
+        with (
+            patch(
+                "joplin_mcp.fastmcp_server.get_joplin_client", return_value=client
+            ),
+            patch("joppy.client_api.SESSION.get", return_value=response),
+        ):
+            result = await ping_joplin.fn()
+
+        assert "STATUS: FAILED" in result
+        assert "Service unavailable" in result
+        assert FAKE_TOKEN not in result
+        assert "token=***" in result
+
+    @pytest.mark.asyncio
+    async def test_connection_failure_redacts_token_and_paths(self):
+        client = MagicMock()
+        client.ping.side_effect = RuntimeError(
+            f"Connection refused for http://localhost:41184/ping?token={FAKE_TOKEN}; "
+            "install path /home/alice/Joplin/resources/app.js"
+        )
+        with patch(
+            "joplin_mcp.fastmcp_server.get_joplin_client", return_value=client
+        ):
+            result = await ping_joplin.fn()
+
+        assert "STATUS: FAILED" in result
+        assert FAKE_TOKEN not in result
+        assert "token=***" in result
+        assert "/home/alice" not in result
 
 
 class TestRedactToken:

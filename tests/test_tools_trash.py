@@ -1,8 +1,12 @@
 """Tests for tools/trash.py - Trash management tool functions."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from joplin_mcp.notebook_utils import notebook_resolver
+from joplin_mcp.tools.trash import restore_from_trash
 
 
 def _get_tool_fn(tool):
@@ -94,3 +98,52 @@ class TestRestoreFromTrashTool:
         lines = result.strip().split("\n")
         keys = [line.split(":")[0].strip() for line in lines]
         assert keys == ["OPERATION", "STATUS", "ITEM_TYPE", "ITEM_ID", "MESSAGE"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("item_type", ["note", "notebook"])
+    async def test_deny_all_allowlist_prevents_restore(self, override_config, item_type):
+        """A configured deny-all scope must not restore either item type."""
+        client = MagicMock()
+        with (
+            override_config(notebook_allowlist=[]),
+            patch(
+                "joplin_mcp.tools.trash.get_joplin_client", return_value=client
+            ),
+            patch("joplin_mcp.note_view.modify_note") as modify_note,
+            patch.object(notebook_resolver, "modify_notebook") as modify_notebook,
+        ):
+            with pytest.raises(ValueError, match="Notebook not accessible"):
+                await restore_from_trash.fn(
+                    item_id="12345678901234567890123456789012",
+                    item_type=item_type,
+                )
+
+        modify_note.assert_not_called()
+        modify_notebook.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_restoring_note_validates_its_parent_notebook(self, override_config):
+        """An allowlisted note is restored only after checking its notebook."""
+        client = MagicMock()
+        client.get_note.return_value = SimpleNamespace(parent_id="parent-notebook-id")
+        with (
+            override_config(notebook_allowlist=["Allowed"]),
+            patch(
+                "joplin_mcp.tools.trash.get_joplin_client", return_value=client
+            ),
+            patch.object(notebook_resolver, "validate_access") as validate_access,
+        ):
+            result = await restore_from_trash.fn(
+                item_id="12345678901234567890123456789012", item_type="note"
+            )
+
+        client.get_note.assert_called_once_with(
+            "12345678901234567890123456789012", fields="id,parent_id"
+        )
+        validate_access.assert_called_once_with(
+            "parent-notebook-id", allowlist_entries=["Allowed"]
+        )
+        client.modify_note.assert_called_once_with(
+            "12345678901234567890123456789012", deleted_time=0
+        )
+        assert "SUCCESS" in result
