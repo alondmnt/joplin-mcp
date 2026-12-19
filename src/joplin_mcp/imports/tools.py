@@ -20,8 +20,9 @@ from .importers import (
     RAWImporter,
 )
 from .importers.base import ImportProcessingError, ImportValidationError
+from .importers.generic_importer import iter_import_directories
 from .importers.utils import looks_like_raw_export
-from .types import ImportOptions
+from .types import ImportOptions, ImportResult
 
 logger = logging.getLogger(__name__)
 
@@ -182,59 +183,31 @@ def detect_file_format(file_path: str) -> str:
 
 
 def detect_directory_format(directory_path: str) -> str:
-    """Detect format from directory contents.
-
-    Rules:
-    - Classify as RAW only when the directory itself looks like a Joplin export
-      (resources folder at the root and markdown present at or under the root),
-      to avoid misclassifying mixed trees that contain a nested RAW subfolder.
-    - If multiple supported types (md/html/csv) are present, return "generic" so the
-      GenericImporter can delegate per-file and handle mixed content.
-    - Otherwise, return the single supported format present.
-    """
+    """Route mixed trees and single-file-only formats through GenericImporter."""
     path = Path(directory_path)
-
-    if not path.exists() or not path.is_dir():
+    if not path.is_dir():
         raise ValueError(f"Directory not found: {directory_path}")
 
-    # RAW detection using shared heuristic (root-level sensitive)
-    if looks_like_raw_export(path):
-        return "raw"
+    formats = set()
+    raw_root = looks_like_raw_export(path)
+    for directory, files in iter_import_directories(path):
+        if directory != path and looks_like_raw_export(directory):
+            return "generic"
+        for file in files:
+            if raw_root and file.suffix.lower() != ".md":
+                return "generic"
+            fmt = detect_file_format(str(file))
+            if fmt in {"generic", "jex"}:
+                return "generic"
+            formats.add("md" if fmt == "markdown" else fmt)
+            if len(formats) > 1:
+                return "generic"
 
-    # Scan extensions in tree
-    extension_counts = {}
-    for file_path in path.rglob("*"):
-        if file_path.is_file():
-            extension = file_path.suffix.lstrip(".").lower()
-            extension_counts[extension] = extension_counts.get(extension, 0) + 1
-
-    if not extension_counts:
+    if not formats:
         raise ValueError(f"No files found in directory: {directory_path}")
-
-    # Supported mapping
-    extension_map = {
-        "md": "md",
-        "markdown": "md",
-        "mdown": "md",
-        "mkd": "md",
-        "html": "html",
-        "htm": "html",
-        "csv": "csv",
-    }
-
-    # Collect supported types present
-    present_supported = {extension_map[ext] for ext in extension_counts.keys() if ext in extension_map}
-
-    if not present_supported:
-        # Fall back to generic when no recognized types
-        return "generic"
-
-    if len(present_supported) > 1:
-        # Mixed content – use GenericImporter
-        return "generic"
-
-    # Single supported type present
-    return next(iter(present_supported))
+    if raw_root:
+        return "raw"
+    return formats.pop()
 
 
 # === IMPORT TOOL ===
@@ -263,6 +236,7 @@ async def import_from_file(
       csv_delimiter (e.g., ";"), extract_hashtags (bool).
       In csv row mode, each note body is YAML frontmatter built from the row.
 
+    In mixed directories each rejected source counts as one failed item.
     Returns a compact result summary with counts and errors/warnings.
 
     Examples:
@@ -385,16 +359,24 @@ async def import_from_file(
         except Exception as e:
             return f"ERROR: Unexpected error during parsing: {str(e)}"
 
-        if not notes:
+        failures = importer.parse_errors if isinstance(importer, GenericImporter) else []
+        if not notes and not failures:
             return "WARNING: No notes were extracted from the file"
 
-        # Import notes using the import engine
-        try:
-            client = get_joplin_client()
-            engine = JoplinImportEngine(client, config)
-            result = await engine.import_batch(notes, base_options)
-        except Exception as e:
-            return f"ERROR: Import engine failed: {str(e)}"
+        if notes:
+            try:
+                client = get_joplin_client()
+                engine = JoplinImportEngine(client, config)
+                result = await engine.import_batch(notes, base_options)
+            except Exception as e:
+                return f"ERROR: Import engine failed: {str(e)}"
+        else:
+            result = ImportResult()
+
+        # A rejected source contributes one failed item, even if no notes were parsed.
+        for filename, reason in failures:
+            result.total_processed += 1
+            result.add_failure(filename, reason)
 
         # Format and return result
         return format_import_result(result, "IMPORT_FROM_FILE")
