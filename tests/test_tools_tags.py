@@ -69,6 +69,7 @@ class TestCreateTagTool:
         from joplin_mcp.tools.tags import create_tag
 
         mock_client = MagicMock()
+        mock_client.get_all_tags.return_value = [_make_tag("tag1", "work")]
         mock_client.add_tag.return_value = "new_tag_id_123"
         mock_get_client.return_value = mock_client
 
@@ -79,6 +80,94 @@ class TestCreateTagTool:
         assert "CREATE_TAG" in result
         assert "SUCCESS" in result
         assert "important" in result
+        assert "ITEM_ID: new_tag_id_123" in result
+        assert "CREATED: true" in result
+
+    @pytest.mark.asyncio
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_returns_existing_tag(self, mock_get_client):
+        """Should return an existing tag with the same title instead of creating one."""
+        from joplin_mcp.tools.tags import create_tag
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.return_value = [
+            _make_tag("tag1", "work"),
+            _make_tag("tag2", "important"),
+        ]
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        result = await fn(title="Important")
+
+        mock_client.add_tag.assert_not_called()
+        assert "STATUS: SUCCESS" in result
+        assert "ITEM_ID: tag2" in result
+        assert "TITLE: important" in result
+        assert "CREATED: false" in result
+        assert "already exists" in result
+
+    @pytest.mark.asyncio
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_second_call_returns_same_id(self, mock_get_client):
+        """Two calls with the same title should succeed with the same tag ID."""
+        from joplin_mcp.tools.tags import create_tag
+
+        tags = []
+
+        def add_tag(title):
+            tags.append(_make_tag("new_tag_id_123", title))
+            return "new_tag_id_123"
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.side_effect = lambda **kwargs: list(tags)
+        mock_client.add_tag.side_effect = add_tag
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        first = await fn(title="project-x")
+        second = await fn(title="project-x")
+
+        mock_client.add_tag.assert_called_once_with(title="project-x")
+        assert "ITEM_ID: new_tag_id_123" in first
+        assert "CREATED: true" in first
+        assert "ITEM_ID: new_tag_id_123" in second
+        assert "CREATED: false" in second
+
+    @pytest.mark.asyncio
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_ambiguous_title_raises(self, mock_get_client):
+        """Should raise if several tags already have the title."""
+        from joplin_mcp.tools.tags import create_tag
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.return_value = [
+            _make_tag("tag1", "work"),
+            _make_tag("tag2", "Work"),
+        ]
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        with pytest.raises(ValueError, match="Multiple tags found") as exc_info:
+            await fn(title="work")
+
+        assert "tag1, tag2" in str(exc_info.value)
+        mock_client.add_tag.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_call", ["get_all_tags", "add_tag"])
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_other_errors_reach_the_caller(self, mock_get_client, failing_call):
+        """Should report other failures, such as a connection error, as a tool error."""
+        from joplin_mcp.tools.tags import create_tag
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.return_value = []
+        getattr(mock_client, failing_call).side_effect = ConnectionError("refused")
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        with pytest.raises(ValueError, match="Create tag failed: refused"):
+            await fn(title="work")
 
 
 # === Tests for update_tag tool ===

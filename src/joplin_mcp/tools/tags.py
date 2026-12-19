@@ -133,20 +133,39 @@ async def list_tags(
 async def create_tag(
     title: Annotated[RequiredStringType, Field(description="Tag title")],
 ) -> str:
-    """Create a new tag.
+    """Create a new tag, or return the existing tag with the same title.
 
     Creates a new tag that can be applied to notes for categorization and organization.
+    If a tag with this title already exists (ignoring case), nothing is created and
+    the existing tag is returned, so the call is safe to repeat.
 
     Returns:
-        str: Success message with the created tag's title and unique ID.
+        str: Success message with the tag's title and unique ID. CREATED is true for
+        a new tag and false for an existing one.
 
     Examples:
         - create_tag("work") - Create a new tag named "work"
         - create_tag("important") - Create a new tag named "important"
     """
     client = get_joplin_client()
+
+    # Joplin rejects a second tag with the same title, so look for it first.
+    # Titles are compared without case, as tag_note does to resolve a tag name.
+    existing = [
+        t
+        for t in client.get_all_tags(fields="id,title")
+        if getattr(t, "title", "").lower() == title.lower()
+    ]
+    if len(existing) > 1:
+        ids = ", ".join(getattr(t, "id", "unknown") for t in existing)
+        raise ValueError(f"Multiple tags found with name '{title}' (IDs: {ids}).")
+    if existing:
+        return format_creation_success(
+            ItemType.tag, existing[0].title, existing[0].id, created=False
+        )
+
     tag = client.add_tag(title=title)
-    return format_creation_success(ItemType.tag, title, str(tag))
+    return format_creation_success(ItemType.tag, title, str(tag), created=True)
 
 
 @create_tool("update_tag", "Update tag")

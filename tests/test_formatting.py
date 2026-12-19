@@ -83,6 +83,25 @@ class TestFormatCreationSuccess:
         assert "ITEM_TYPE: tag" in result
         assert "TITLE: important" in result
         assert "tag created successfully" in result
+        assert "CREATED:" not in result
+
+    def test_creation_success_reports_new_item(self):
+        """Should add a CREATED line when the caller says whether the item is new."""
+        result = format_creation_success(
+            ItemType.tag, "important", "tag456", created=True
+        )
+        assert "CREATED: true" in result
+        assert "tag created successfully" in result
+
+    def test_creation_success_reports_existing_item(self):
+        """Should say that the item already existed."""
+        result = format_creation_success(
+            ItemType.tag, "important", "tag456", created=False
+        )
+        assert "STATUS: SUCCESS" in result
+        assert "ITEM_ID: tag456" in result
+        assert "CREATED: false" in result
+        assert "tag already exists in Joplin" in result
 
 
 # === Tests for format_update_success ===
