@@ -1,11 +1,65 @@
 """JEX (Joplin Export) file importer for Joplin MCP server."""
+
+import os
+import shutil
 import tarfile
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import List
 
 from ..types import ImportedNote
 from .base import BaseImporter, ImportProcessingError, ImportValidationError
+from .raw_importer import RAWImporter
+
+
+def _validated_members(tar: tarfile.TarFile) -> List[tarfile.TarInfo]:
+    """Check the entire JEX before allowing any files to be written."""
+    members = tar.getmembers()
+    if not members:
+        raise ImportValidationError("JEX file appears to be empty")
+
+    has_content = False
+    for member in members:
+        # TAR names are POSIX paths. Also reject Windows separators, drives
+        # and alternate data streams, regardless of the current platform.
+        path = PurePosixPath(member.name)
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or "\\" in member.name
+            or ":" in member.name
+            or not (member.isfile() or member.isdir())
+        ):
+            raise ImportValidationError(f"Unsafe JEX member: {member.name!r}")
+        if member.isfile() and member.name.endswith((".md", ".json")):
+            has_content = True
+
+    if not has_content:
+        raise ImportValidationError(
+            "JEX file does not contain expected .md or .json files"
+        )
+    return members
+
+
+def _extract_jex(tar: tarfile.TarFile, root: Path) -> None:
+    """Copy only regular file contents into a fresh, private directory."""
+    for member in _validated_members(tar):
+        target = root / member.name
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+
+        # Avoid restoring TAR permissions, owners or links, including on
+        # Python versions without tarfile extraction filters.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = tar.extractfile(member)
+        if source is None:
+            raise ImportProcessingError(f"Cannot read JEX member: {member.name!r}")
+        with source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        # RAWImporter uses the file timestamp when note metadata omits it.
+        if member.mtime is not None:
+            os.utime(target, (member.mtime, member.mtime))
 
 
 class JEXImporter(BaseImporter):
@@ -30,28 +84,10 @@ class JEXImporter(BaseImporter):
 
     async def validate(self, source: str) -> bool:
         """Validate that the source is a valid JEX file."""
-        path = Path(source)
-
-        # Use enhanced base class validation for basic checks
-        self.validate_file_comprehensive(path)
-
-        # Additional JEX-specific validation
+        self.validate_file_comprehensive(Path(source))
         try:
             with tarfile.open(source, "r") as tar:
-                # Check if it looks like a JEX file
-                members = tar.getnames()
-                if not members:
-                    raise ImportValidationError("JEX file appears to be empty")
-
-                # Look for expected JEX structure (should have some .md files or .json metadata)
-                has_md_files = any(name.endswith(".md") for name in members)
-                has_json_files = any(name.endswith(".json") for name in members)
-
-                if not (has_md_files or has_json_files):
-                    raise ImportValidationError(
-                        "JEX file does not contain expected .md or .json files"
-                    )
-
+                _validated_members(tar)
         except tarfile.TarError as e:
             raise ImportValidationError(
                 f"Invalid JEX file (not a valid TAR archive): {str(e)}"
@@ -63,19 +99,12 @@ class JEXImporter(BaseImporter):
         """Parse JEX file and return ImportedNote objects."""
         try:
             with tempfile.TemporaryDirectory() as temp_dir:
-                temp_path = Path(temp_dir)
-
-                # Extract JEX archive (directory-style Joplin export)
+                # Check the archive we actually read, even if validate() ran earlier.
                 with tarfile.open(source, "r") as tar:
-                    tar.extractall(temp_path)
-
-                # Delegate parsing to RAWImporter to avoid duplication
-                from .raw_importer import RAWImporter
-
-                raw_importer = RAWImporter(self.options)
-                return await raw_importer.parse(str(temp_path))
+                    _extract_jex(tar, Path(temp_dir))
+                return await RAWImporter(self.options).parse(temp_dir)
 
         except Exception as e:
-            raise ImportProcessingError(f"Failed to parse JEX file {source}: {str(e)}") from e
-
-    # Parsing is fully delegated to RAWImporter to avoid duplication.
+            raise ImportProcessingError(
+                f"Failed to parse JEX file {source}: {e}"
+            ) from e
