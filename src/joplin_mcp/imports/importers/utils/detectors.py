@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from .file_utils import iter_import_directories
+
 
 def looks_like_raw_export(path: Path) -> bool:
     """Heuristically determine if a directory is a Joplin RAW export.
@@ -22,7 +24,11 @@ def looks_like_raw_export(path: Path) -> bool:
         if res_dir.exists() and res_dir.is_dir():
             try:
                 # Any markdown anywhere under this directory
-                if any(path.rglob("*.md")):
+                if any(
+                    file.suffix.lower() == ".md"
+                    for _, files in iter_import_directories(path)
+                    for file in files
+                ):
                     return True
             except Exception:
                 pass
@@ -52,3 +58,21 @@ def looks_like_raw_export(path: Path) -> bool:
 
     return False
 
+
+
+def has_raw_metadata(path: Path) -> bool:
+    """Distinguish a Joplin item from ordinary Markdown beside resources/."""
+    # Joplin RAW files normally end with type_. Inspect only the metadata
+    # regions, even during format detection before size validation.
+    with path.open("rb") as stream:
+        header = stream.read(4096)
+        if len(header) == 4096:
+            stream.seek(-4096, 2)
+            tail = stream.read()
+        else:
+            tail = header
+    return bool(
+        re.search(rb"(?m)^type_:\s*\d+\s*$", tail)
+        or re.search(rb"(?m)^type_:\s*\d+\s*$", header)
+        or re.search(rb"<!-- id: [a-f0-9]{32} -->", header + tail)
+    )

@@ -1,23 +1,26 @@
 """Base classes for import functionality."""
 
-import os
 import logging
+import os
 from abc import ABC, abstractmethod
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 from ..types import ImportedNote, ImportOptions
 from .utils import (
-    read_file_with_encoding,
-    validate_file_basic,
-    validate_file_size as util_validate_file_size,
+    extract_hashtags,
+    extract_title_from_content,
     get_file_metadata,
+    parse_flexible_timestamp,
+    read_file_with_encoding,
     scan_directory_for_files,
     validate_directory_has_files,
-    extract_title_from_content,
-    extract_hashtags,
-    parse_flexible_timestamp,
+    validate_file_basic,
+)
+from .utils import (
+    validate_file_size as util_validate_file_size,
 )
 
 
@@ -46,13 +49,21 @@ class BaseImporter(ABC):
     to provide consistent behavior across different file formats.
     """
 
-    def __init__(self, options: Optional[ImportOptions] = None):
+    def __init__(
+        self,
+        options: Optional[ImportOptions] = None,
+        *,
+        resource_stack: Optional[ExitStack] = None,
+    ):
         """Initialize the importer with optional configuration.
 
         Args:
             options: Import configuration options
+            resource_stack: Keep extracted files available through attachment uploads.
         """
         self.options = options or ImportOptions()
+        self.resource_stack = resource_stack
+        self.parse_errors: list[tuple[str, str]] = []
 
     @abstractmethod
     async def parse(self, source: str) -> List[ImportedNote]:
@@ -352,12 +363,6 @@ class BaseImporter(ABC):
             List of supported file paths
         """
         extensions = self.get_supported_extensions()
-        
-        # Special case: if no extensions specified, scan all files
-        # This allows importers like GenericImporter to handle any file type
-        if not extensions:
-            glob_method = directory_path.rglob if recursive else directory_path.glob
-            return [f for f in glob_method("*") if f.is_file()]
         
         return scan_directory_for_files(directory_path, extensions, recursive)
     

@@ -12,7 +12,25 @@ from typing import List, Optional
 
 from ..types import ImportedNote
 from .base import BaseImporter, ImportProcessingError, ImportValidationError
+from .csv_importer import CSVImporter
+from .html_importer import HTMLImporter
+from .jex_importer import JEXImporter
+from .markdown_importer import MarkdownImporter
+from .raw_importer import RAWImporter
 from .utils import csv_to_markdown_table, looks_like_raw_export
+from .utils.detectors import has_raw_metadata
+from .utils.file_utils import iter_import_directories
+
+_FILE_IMPORTERS = {
+    "md": MarkdownImporter,
+    "markdown": MarkdownImporter,
+    "mdown": MarkdownImporter,
+    "mkd": MarkdownImporter,
+    "html": HTMLImporter,
+    "htm": HTMLImporter,
+    "csv": CSVImporter,
+    "jex": JEXImporter,
+}
 
 
 class GenericImporter(BaseImporter):
@@ -51,154 +69,98 @@ class GenericImporter(BaseImporter):
 
     async def parse(self, source_path: str) -> List[ImportedNote]:
         """Parse source and convert to ImportedNote objects."""
+        self.parse_errors.clear()
         path = Path(source_path)
-
         if path.is_dir():
-            # Custom directory processing that can delegate RAW subtrees
             return await self._parse_directory_with_delegation(path)
-        else:
-            # Process single file
-            note = await self._parse_file(path)
-            return [note] if note else []
+        return await self._parse_file(path)
 
-    async def _parse_directory_with_delegation(self, dir_path: Path) -> List[ImportedNote]:
-        """Parse a directory, delegating nested RAW exports to RAWImporter.
-
-        - Skips typical non-content folders (e.g., resources, VCS dirs)
-        - When a subdirectory looks like a RAW export root, parse that subtree using RAWImporter
-        - Otherwise, parse files individually with GenericImporter logic
-        """
+    async def _parse_directory_with_delegation(self, root: Path) -> List[ImportedNote]:
+        """Group RAW Markdown by export root, still processing sibling formats."""
         notes: List[ImportedNote] = []
+        raw_groups: dict[Path, list[Path]] = {}
 
-        # Import RAWImporter lazily to avoid circular dependencies
-        try:
-            raw_module = __import__("joplin_mcp.importers.raw_importer", fromlist=["RAWImporter"])
-            RAWImporter = getattr(raw_module, "RAWImporter")
-        except Exception:
-            RAWImporter = None  # Fallback: treat everything generically
+        def record_error(path: Path, exc: Exception) -> None:
+            self.parse_errors.append((str(path.relative_to(root)), str(exc)))
+            logging.getLogger(__name__).warning("Failed to parse %s: %s", path, exc)
 
-        skip_dirs = {"resources", ".git", ".svn", "__pycache__"}
-
-        # DFS traversal with manual stack to allow subtree delegation
-        stack: List[Path] = [dir_path]
-        root = dir_path.resolve()
-
-        while stack:
-            current = stack.pop()
-            # If not the root and the directory looks like a RAW export, delegate the whole subtree
-            if RAWImporter and current.resolve() != root and looks_like_raw_export(current):
+        for directory, files in iter_import_directories(root):
+            # os.walk visits parents first. A RAW export can span directories,
+            # so retain its notebook mapping across all of its Markdown files.
+            raw_root = next((p for p in directory.parents if p in raw_groups), None)
+            if raw_root is None and looks_like_raw_export(directory):
+                raw_root = directory
+                raw_groups[directory] = []
+            for file in files:
                 try:
-                    importer = RAWImporter(self.options)
-                    sub_notes = await importer.parse(str(current))
-                    notes.extend(sub_notes)
-                except Exception:
-                    # If delegation fails, fall back to generic traversal of this directory
-                    pass
-                # Do not descend into this subtree further whether delegation succeeded or not
-                continue
-
-            # Normal traversal: iterate contents
-            try:
-                for child in current.iterdir():
-                    if child.is_dir():
-                        # Skip known non-content folders
-                        if child.name.lower() in skip_dirs:
+                    if raw_root is not None and file.suffix.lower() == ".md":
+                        self.validate_file_comprehensive(file)
+                        if has_raw_metadata(file):
+                            raw_groups[raw_root].append(file)
                             continue
-                        stack.append(child)
-                    elif child.is_file():
-                        try:
-                            note = await self._parse_file(child)
-                            if note:
-                                notes.append(note)
-                        except Exception as e:
-                            logging.getLogger(__name__).warning(
-                                "Failed to parse %s: %s", child, str(e)
-                            )
-            except Exception as e:
-                logging.getLogger(__name__).warning(
-                    "Failed to scan directory %s: %s", current, str(e)
+                    notes.extend(await self._parse_file(file, root))
+                except Exception as exc:
+                    record_error(file, exc)
+
+        # The engine keeps the first occurrence of an original note ID.
+        # Prefer the unpacked export over a backup archive beside it.
+        raw_notes: List[ImportedNote] = []
+        for directory, files in raw_groups.items():
+            if files:
+                importer = RAWImporter(self.options)
+                raw_notes.extend(
+                    await importer.parse_files(directory, files, on_error=record_error)
                 )
+        return raw_notes + notes
 
-        return notes
-
-    async def _parse_file(self, file_path: Path) -> Optional[ImportedNote]:
-        """Parse a single file by delegating to specialized importers or handling unknown formats."""
+    async def _parse_file(
+        self, file_path: Path, root: Optional[Path] = None
+    ) -> List[ImportedNote]:
+        """Keep every note returned by a specialized importer, including JEX and CSV."""
+        extension = file_path.suffix.lower().lstrip(".")
+        importer_class = _FILE_IMPORTERS.get(extension)
         try:
-            extension = file_path.suffix.lower().lstrip(".")
-            
-            # Delegate to specialized importers for known formats
-            if extension in ["md", "markdown"]:
-                return await self._delegate_to_importer("markdown_importer", "MarkdownImporter", file_path)
-            
-            elif extension in ["html", "htm"]:
-                return await self._delegate_to_importer("html_importer", "HTMLImporter", file_path)
-            
-            elif extension in ["csv"]:
-                return await self._delegate_to_importer("csv_importer", "CSVImporter", file_path)
-            
-            elif extension in ["tsv"]:
-                # Handle TSV files (Tab-separated values) - similar to CSV but different delimiter
-                return await self._handle_tsv_format(file_path)
-            
-            
-            elif extension in ["jex"]:
-                return await self._delegate_to_importer("jex_importer", "JEXImporter", file_path)
-            
-            
-            
-            # Handle special formats that need custom processing
-            elif extension in ["json"]:
-                return await self._handle_json_format(file_path)
-            
-            elif extension in ["xml"]:
-                return await self._handle_xml_format(file_path)
-            
-            elif extension in ["py", "js", "java", "cpp", "c", "h", "css", "sql"]:
-                return await self._handle_code_format(file_path)
-            
-            elif extension in ["log"]:
-                return await self._handle_log_format(file_path)
-            
-            # Handle truly unknown formats
-            else:
-                return await self._handle_unknown_format(file_path)
+            if importer_class:
+                importer = importer_class(self.options, resource_stack=self.resource_stack)
+                await importer.validate(str(file_path))
+                notes = await importer.parse(str(file_path))
+                for member, reason in importer.parse_errors:
+                    name = file_path.relative_to(root) if root else file_path.name
+                    self.parse_errors.append((f"{name}/{member}", reason))
+                for note in notes:
+                    if (
+                        root is not None
+                        and isinstance(importer, MarkdownImporter)
+                        and self.options.preserve_structure
+                        and not note.notebook
+                    ):
+                        note.notebook = self.extract_notebook_from_path(
+                            str(file_path), str(root)
+                        )
+                    if "generic-import" not in note.tags:
+                        note.tags.append("generic-import")
+                return notes
 
+            self.validate_file_comprehensive(file_path, allow_empty=True)
+            if extension == "tsv":
+                note = await self._handle_tsv_format(file_path)
+            elif extension == "json":
+                note = await self._handle_json_format(file_path)
+            elif extension == "xml":
+                note = await self._handle_xml_format(file_path)
+            elif extension in {"py", "js", "java", "cpp", "c", "h", "css", "sql"}:
+                note = await self._handle_code_format(file_path)
+            elif extension == "log":
+                note = await self._handle_log_format(file_path)
+            else:
+                note = await self._handle_unknown_format(file_path)
+            return [note] if note else []
+        except (ImportValidationError, ImportProcessingError):
+            raise
         except Exception as e:
             raise ImportProcessingError(
-                f"Error processing file {file_path}: {str(e)}"
+                f"Error processing file {file_path}: {e}"
             ) from e
-
-    async def _delegate_to_importer(self, module_name: str, class_name: str, file_path: Path) -> Optional[ImportedNote]:
-        """Delegate file processing to a specialized importer."""
-        try:
-            # Dynamic import to avoid circular dependencies
-            module = __import__(f"joplin_mcp.importers.{module_name}", fromlist=[class_name])
-            importer_class = getattr(module, class_name)
-            
-            # Create importer instance with same options
-            importer = importer_class(self.options)
-            
-            # Parse the file
-            notes = await importer.parse(str(file_path))
-            
-            # Return first note (specialized importers typically return one note per file)
-            if notes:
-                note = notes[0]
-                # Add generic-import tag to indicate it came through GenericImporter
-                if note.tags is None:
-                    note.tags = []
-                if "generic-import" not in note.tags:
-                    note.tags.append("generic-import")
-                return note
-            
-            return None
-            
-        except Exception as e:
-            # If delegation fails, fall back to unknown format handling
-            logging.getLogger(__name__).warning(
-                "Delegation to %s failed for %s: %s", class_name, file_path, str(e)
-            )
-            return await self._handle_unknown_format(file_path)
 
     async def _handle_unknown_format(self, file_path: Path) -> Optional[ImportedNote]:
         """Handle files with truly unknown or unsupported formats."""
@@ -257,7 +219,7 @@ class GenericImporter(BaseImporter):
     def _format_unknown_text_content(self, content: str, file_path: Path, mime_type: Optional[str]) -> str:
         """Format unknown text content with basic processing."""
         extension = file_path.suffix.lower()
-        
+
         # For code-like files, use syntax highlighting
         if extension in {".py", ".js", ".java", ".cpp", ".c", ".h", ".css", ".sql", ".json", ".xml"}:
             language = extension.lstrip(".")
@@ -265,13 +227,13 @@ class GenericImporter(BaseImporter):
                 language = "python"
             elif language == "js":
                 language = "javascript"
-            
+
             return f"# {self._extract_title_from_path(file_path)}\n\n```{language}\n{content}\n```"
-        
+
         # For log files, preserve formatting
         elif extension in {".log"}:
             return f"# {self._extract_title_from_path(file_path)}\n\n```\n{content}\n```"
-        
+
         # For other text files, add basic formatting
         else:
             lines = content.split('\n')
@@ -281,7 +243,7 @@ class GenericImporter(BaseImporter):
                 body = '\n'.join(lines[1:]).strip()
                 if title and body:
                     return f"# {title}\n\n{body}"
-            
+
             return f"# {self._extract_title_from_path(file_path)}\n\n{content}"
 
     def _is_binary_file(self, file_path: Path) -> bool:
@@ -316,7 +278,7 @@ class GenericImporter(BaseImporter):
 
         # Replace common separators with spaces
         title = title.replace("_", " ").replace("-", " ").replace(".", " ")
-        
+
         # Remove extra whitespace
         title = " ".join(title.split())
 
@@ -352,7 +314,7 @@ class GenericImporter(BaseImporter):
             parsed = json.loads(content)
             formatted = json.dumps(parsed, indent=2, ensure_ascii=False)
             return f"# {title}\n\n```json\n{formatted}\n```"
-            
+
         except json.JSONDecodeError:
             # If not valid JSON, return as-is in code block
             return f"# {title}\n\n```json\n{content}\n```"
@@ -361,7 +323,7 @@ class GenericImporter(BaseImporter):
         """Format XML content."""
         try:
             import xml.dom.minidom
-            
+
             # Try to pretty-print XML
             dom = xml.dom.minidom.parseString(content)
             formatted = dom.toprettyxml(indent="  ")
@@ -387,7 +349,7 @@ class GenericImporter(BaseImporter):
             "css": "css",
             "sql": "sql"
         }
-        
+
         language = language_map.get(extension, extension)
         return f"# {title}\n\n```{language}\n{content}\n```"
 
@@ -410,11 +372,11 @@ class GenericImporter(BaseImporter):
         try:
             content, used_encoding = self.read_file_safe(file_path)
             title = self._extract_title_from_path(file_path)
-            
+
             # Convert TSV to Markdown table using shared utility
             body = csv_to_markdown_table(content, title, delimiter="\t")
             tags = self.extract_hashtags_safe(content) + ["tsv", "tabular", "generic-import"]
-            
+
             return self.create_imported_note_safe(
                 title=title,
                 body=body,
@@ -436,11 +398,11 @@ class GenericImporter(BaseImporter):
         try:
             content, used_encoding = self.read_file_safe(file_path)
             title = self._extract_title_from_path(file_path)
-            
+
             # Format JSON content
             body = self._format_json_content(content, title)
             tags = self.extract_hashtags_safe(content) + ["json", "data", "generic-import"]
-            
+
             return self.create_imported_note_safe(
                 title=title,
                 body=body,
@@ -462,11 +424,11 @@ class GenericImporter(BaseImporter):
         try:
             content, used_encoding = self.read_file_safe(file_path)
             title = self._extract_title_from_path(file_path)
-            
+
             # Format XML content
             body = self._format_xml_content(content, title)
             tags = self.extract_hashtags_safe(content) + ["xml", "markup", "generic-import"]
-            
+
             return self.create_imported_note_safe(
                 title=title,
                 body=body,
@@ -489,11 +451,11 @@ class GenericImporter(BaseImporter):
             content, used_encoding = self.read_file_safe(file_path)
             title = self._extract_title_from_path(file_path)
             extension = file_path.suffix.lower().lstrip(".")
-            
+
             # Format code content
             body = self._format_code_content(content, extension, title)
             tags = self.extract_hashtags_safe(content) + [extension, "code", "generic-import"]
-            
+
             return self.create_imported_note_safe(
                 title=title,
                 body=body,
@@ -515,11 +477,11 @@ class GenericImporter(BaseImporter):
         try:
             content, used_encoding = self.read_file_safe(file_path)
             title = self._extract_title_from_path(file_path)
-            
+
             # Format log content
             body = self._format_log_content(content, title)
             tags = self.extract_hashtags_safe(content) + ["log", "text", "generic-import"]
-            
+
             return self.create_imported_note_safe(
                 title=title,
                 body=body,

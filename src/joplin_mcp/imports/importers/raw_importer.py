@@ -5,11 +5,10 @@ Handles RAW format which is Joplin's directory-based export format containing
 Markdown files and a resources folder with attachments.
 """
 
-import re
 import logging
-from datetime import datetime
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..types import ImportedNote
 from .base import BaseImporter, ImportProcessingError, ImportValidationError
@@ -39,18 +38,9 @@ class RAWImporter(BaseImporter):
         # Use enhanced base class validation (will check if directory exists and is readable)
         self.validate_directory_comprehensive(path)
 
-        # Additional RAW-specific validation
-        has_md_files = any(path.glob("*.md"))
-        if not has_md_files:
-            from .base import ImportValidationError
-            raise ImportValidationError(
-                f"No Markdown files found in RAW directory: {source_path}"
-            )
-
         # Resources directory is optional but common
         resources_dir = path / "resources"
         if resources_dir.exists() and not resources_dir.is_dir():
-            from .base import ImportValidationError
             raise ImportValidationError(
                 f"Resources path exists but is not a directory: {resources_dir}"
             )
@@ -59,6 +49,7 @@ class RAWImporter(BaseImporter):
 
     async def parse(self, source_path: str) -> List[ImportedNote]:
         """Parse RAW directory and convert to ImportedNote objects."""
+        self.parse_errors.clear()
         path = Path(source_path)
 
         # Find all markdown files using utility function directly
@@ -71,6 +62,19 @@ class RAWImporter(BaseImporter):
                 f"No Markdown files found in RAW directory: {source_path}"
             )
 
+        def record_error(file: Path, exc: Exception) -> None:
+            self.parse_errors.append((str(file.relative_to(path)), str(exc)))
+
+        return await self.parse_files(path, md_files, on_error=record_error)
+
+    async def parse_files(
+        self,
+        path: Path,
+        md_files: List[Path],
+        *,
+        on_error: Optional[Callable[[Path, Exception], None]] = None,
+    ) -> List[ImportedNote]:
+        """Parse a selected group of RAW items with a shared notebook mapping."""
         # Pre-scan notebooks to map parent_id -> notebook title
         notebooks_by_id: Dict[str, str] = {}
         for md_file in md_files:
@@ -97,7 +101,9 @@ class RAWImporter(BaseImporter):
                 if note:
                     notes.append(note)
             except Exception as e:
-                # Log error but continue with other files
+                if on_error is not None:
+                    on_error(md_file, e)
+                    continue
                 logging.getLogger(__name__).warning(
                     "Failed to parse %s: %s", md_file, str(e)
                 )
