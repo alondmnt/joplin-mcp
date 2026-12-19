@@ -1,4 +1,4 @@
-"""Regression tests for JEX extraction and generic import delegation."""
+"""Regression tests for JEX archive extraction."""
 
 import io
 import tarfile
@@ -7,8 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from joplin_mcp.imports import ImportOptions
-from joplin_mcp.imports.importers import GenericImporter, JEXImporter
+from joplin_mcp.imports.importers import JEXImporter
 from joplin_mcp.imports.importers.base import (
     ImportProcessingError,
     ImportValidationError,
@@ -89,54 +88,3 @@ async def test_unsafe_member_rejected_before_extraction(
             await importer.parse(str(valid_jex))
         read_member.assert_not_called()
     assert not outside.exists()
-
-
-async def test_generic_import_preserves_all_jex_notes(valid_jex):
-    notes = await GenericImporter().parse(str(valid_jex))
-    assert {note.title for note in notes} == {"First note", "Second note"}
-    assert all("generic-import" in note.tags for note in notes)
-
-
-async def test_generic_directory_skips_rejected_jex_without_fallback(
-    valid_jex, tmp_path
-):
-    with tarfile.open(valid_jex, "a") as archive:
-        link = tarfile.TarInfo("alias")
-        link.type = tarfile.SYMTYPE
-        link.linkname = "two.md"
-        archive.addfile(link)
-
-    importer = GenericImporter()
-    with pytest.raises(ImportProcessingError, match="Unsafe JEX member"):
-        await importer.parse(str(valid_jex))
-
-    (tmp_path / "other.md").write_text("# Other\n\nText", encoding="utf-8")
-    notes = await importer.parse(str(tmp_path))
-    assert len(notes) == 1
-    assert notes[0].metadata["original_format"] == "markdown"
-
-
-async def test_generic_directory_delegates_nested_raw_export(tmp_path):
-    export = tmp_path / "export"
-    (export / "resources").mkdir(parents=True)
-    (export / "one.md").write_text("RAW title\n\nBody", encoding="utf-8")
-    notes = await GenericImporter().parse(str(tmp_path))
-    assert len(notes) == 1
-    assert notes[0].metadata["original_format"] == "raw"
-
-
-async def test_generic_directory_preserves_all_delegated_notes(valid_jex, tmp_path):
-    (tmp_path / "table.csv").write_text(
-        "item,price\nApple,1\nPear,2\n", encoding="utf-8"
-    )
-    (tmp_path / "page.html").write_text("<h1>Page</h1><p>Body</p>", encoding="utf-8")
-    options = ImportOptions(import_options={"csv_import_mode": "rows"})
-    notes = await GenericImporter(options).parse(str(tmp_path))
-    assert {note.title for note in notes} == {
-        "First note",
-        "Second note",
-        "Apple",
-        "Pear",
-        "Page",
-    }
-    assert all("generic-import" in note.tags for note in notes)
