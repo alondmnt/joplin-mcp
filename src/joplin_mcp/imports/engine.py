@@ -386,22 +386,21 @@ class JoplinImportEngine:
                             continue
                         try:
                             processed_rids.add(rid)
-                            # If the resource with same ID and size already exists in Joplin, reuse it
+                            # Equal sizes alone cannot distinguish revisions of an
+                            # attachment in a backup and the current notebook.
                             try:
-                                res_meta = self.client.get_resource(id_=rid, fields="id,size")
-                                # Determine local file size
-                                import os as _os
-                                local_size = _os.path.getsize(fp)
-                                # getattr to be safe if dataclass/attr
-                                remote_size = getattr(res_meta, "size", None)
-                                if remote_size is None and isinstance(res_meta, dict):
-                                    remote_size = res_meta.get("size")
-                                if isinstance(remote_size, str):
-                                    try:
-                                        remote_size = int(remote_size)
-                                    except Exception:
-                                        remote_size = None
-                                if remote_size is not None and int(remote_size) == int(local_size):
+                                meta = self.client.get_resource(id_=rid, fields="id,size")
+                                size = (
+                                    meta.get("size")
+                                    if isinstance(meta, dict)
+                                    else getattr(meta, "size", None)
+                                )
+                                local = Path(fp)
+                                if (
+                                    size is not None
+                                    and int(size) == local.stat().st_size
+                                    and self.client.get_resource_file(id_=rid) == local.read_bytes()
+                                ):
                                     res_id_map[rid] = rid
                                     uploaded_path_map[fp] = rid
                                     reused_count += 1

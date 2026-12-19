@@ -376,3 +376,30 @@ async def test_overlapping_export_resource_ids_use_each_notes_own_file(
         "Photo": f"![art](:/{ids[b'current']})",
         "Other": f"![art](:/{ids[b'backup']})",
     }
+
+
+@pytest.mark.parametrize("remote", [b"today", b"older", None])
+async def test_attachment_reuse_requires_identical_content(tmp_path, client, remote):
+    rid = "e" * 32
+    archive = tmp_path / "photo.jex"
+    write_jex(
+        archive,
+        {
+            "photo.md": f"Photo\n\n![art](:/{rid})\n\ntype_: 1".encode(),
+            f"resources/{rid}.png": b"today",
+        },
+    )
+    client.get_resource.return_value = SimpleNamespace(size=5)
+    if remote is None:
+        client.get_resource_file.side_effect = OSError("cannot read remote file")
+    else:
+        client.get_resource_file.return_value = remote
+    client.add_resource.return_value = "d" * 32
+    result = await import_tree(archive, attachment_handling="embed")
+    assert "STATUS: SUCCESS" in result
+    if remote == b"today":
+        client.add_resource.assert_not_called()
+        assert "reused_resources=1" in result
+    else:
+        client.add_resource.assert_called_once()
+        assert "uploaded_resources=1" in result
