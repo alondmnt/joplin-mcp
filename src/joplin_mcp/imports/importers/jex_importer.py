@@ -4,6 +4,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 from typing import List
 
@@ -97,12 +98,22 @@ class JEXImporter(BaseImporter):
 
     async def parse(self, source: str) -> List[ImportedNote]:
         """Parse JEX file and return ImportedNote objects."""
+        self.parse_errors.clear()
         try:
-            with tempfile.TemporaryDirectory() as temp_dir:
+            # Standalone parses own their temporary files. The MCP tool keeps
+            # successful extractions alive until the engine finishes rewriting links.
+            with ExitStack() as cleanup:
+                temp_dir = cleanup.enter_context(tempfile.TemporaryDirectory())
                 # Check the archive we actually read, even if validate() ran earlier.
                 with tarfile.open(source, "r") as tar:
                     _extract_jex(tar, Path(temp_dir))
-                return await RAWImporter(self.options).parse(temp_dir)
+                raw = RAWImporter(self.options)
+                notes = await raw.parse(temp_dir)
+                for member, reason in raw.parse_errors:
+                    self.parse_errors.append((member, reason.replace(temp_dir, str(source))))
+                if notes and self.resource_stack is not None:
+                    self.resource_stack.enter_context(cleanup.pop_all())
+                return notes
 
         except Exception as e:
             raise ImportProcessingError(

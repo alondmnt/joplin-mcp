@@ -38,13 +38,6 @@ class RAWImporter(BaseImporter):
         # Use enhanced base class validation (will check if directory exists and is readable)
         self.validate_directory_comprehensive(path)
 
-        # Additional RAW-specific validation
-        has_md_files = any(path.glob("*.md"))
-        if not has_md_files:
-            raise ImportValidationError(
-                f"No Markdown files found in RAW directory: {source_path}"
-            )
-
         # Resources directory is optional but common
         resources_dir = path / "resources"
         if resources_dir.exists() and not resources_dir.is_dir():
@@ -56,6 +49,7 @@ class RAWImporter(BaseImporter):
 
     async def parse(self, source_path: str) -> List[ImportedNote]:
         """Parse RAW directory and convert to ImportedNote objects."""
+        self.parse_errors.clear()
         path = Path(source_path)
 
         # Find all markdown files using utility function directly
@@ -68,7 +62,10 @@ class RAWImporter(BaseImporter):
                 f"No Markdown files found in RAW directory: {source_path}"
             )
 
-        return await self.parse_files(path, md_files)
+        def record_error(file: Path, exc: Exception) -> None:
+            self.parse_errors.append((str(file.relative_to(path)), str(exc)))
+
+        return await self.parse_files(path, md_files, on_error=record_error)
 
     async def parse_files(
         self,

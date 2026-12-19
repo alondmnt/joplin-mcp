@@ -7,11 +7,10 @@ Acts as a fallback importer for unsupported formats with intelligent delegation 
 
 import logging
 import mimetypes
-import os
 from pathlib import Path
-from typing import Iterator, List, Optional
+from typing import List, Optional
 
-from ..types import ImportedNote, ImportOptions
+from ..types import ImportedNote
 from .base import BaseImporter, ImportProcessingError, ImportValidationError
 from .csv_importer import CSVImporter
 from .html_importer import HTMLImporter
@@ -19,6 +18,7 @@ from .jex_importer import JEXImporter
 from .markdown_importer import MarkdownImporter
 from .raw_importer import RAWImporter
 from .utils import csv_to_markdown_table, looks_like_raw_export
+from .utils.file_utils import iter_import_directories
 
 _FILE_IMPORTERS = {
     "md": MarkdownImporter,
@@ -32,28 +32,8 @@ _FILE_IMPORTERS = {
 }
 
 
-def iter_import_directories(root: Path) -> Iterator[tuple[Path, list[Path]]]:
-    """Use the same content tree for format detection and generic imports."""
-
-    def raise_error(error: OSError) -> None:
-        raise error
-
-    ignored = {"resources", ".git", ".svn", "__pycache__"}
-    for directory, dirs, names in os.walk(root, onerror=raise_error):
-        dirs[:] = [d for d in dirs if d.lower() not in ignored]
-        path = Path(directory)
-        files = [
-            path / name for name in names if name not in {".DS_Store", "Thumbs.db"}
-        ]
-        yield path, [file for file in files if file.is_file()]
-
-
 class GenericImporter(BaseImporter):
     """Generic importer that delegates to specialized importers or handles unknown formats."""
-
-    def __init__(self, options: Optional[ImportOptions] = None):
-        super().__init__(options)
-        self.parse_errors: list[tuple[str, str]] = []
 
     def get_supported_extensions(self) -> List[str]:
         """Return list of supported file extensions (generic handles any file)."""
@@ -116,28 +96,45 @@ class GenericImporter(BaseImporter):
                         self.validate_file_comprehensive(file)
                         raw_groups[raw_root].append(file)
                     else:
-                        notes.extend(await self._parse_file(file))
+                        notes.extend(await self._parse_file(file, root))
                 except Exception as exc:
                     record_error(file, exc)
 
+        # The engine keeps the first occurrence of an original note ID.
+        # Prefer the unpacked export over a backup archive beside it.
+        raw_notes: List[ImportedNote] = []
         for directory, files in raw_groups.items():
             if files:
                 importer = RAWImporter(self.options)
-                notes.extend(
+                raw_notes.extend(
                     await importer.parse_files(directory, files, on_error=record_error)
                 )
-        return notes
+        return raw_notes + notes
 
-    async def _parse_file(self, file_path: Path) -> List[ImportedNote]:
+    async def _parse_file(
+        self, file_path: Path, root: Optional[Path] = None
+    ) -> List[ImportedNote]:
         """Keep every note returned by a specialized importer, including JEX and CSV."""
         extension = file_path.suffix.lower().lstrip(".")
         importer_class = _FILE_IMPORTERS.get(extension)
         try:
             if importer_class:
-                importer = importer_class(self.options)
+                importer = importer_class(self.options, resource_stack=self.resource_stack)
                 await importer.validate(str(file_path))
                 notes = await importer.parse(str(file_path))
+                for member, reason in importer.parse_errors:
+                    name = file_path.relative_to(root) if root else file_path.name
+                    self.parse_errors.append((f"{name}/{member}", reason))
                 for note in notes:
+                    if (
+                        root is not None
+                        and isinstance(importer, MarkdownImporter)
+                        and self.options.preserve_structure
+                        and not note.notebook
+                    ):
+                        note.notebook = self.extract_notebook_from_path(
+                            str(file_path), str(root)
+                        )
                     if "generic-import" not in note.tags:
                         note.tags.append("generic-import")
                 return notes

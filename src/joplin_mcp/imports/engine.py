@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Tuple
 from joppy.client_api import ClientApi
 
 from joplin_mcp.config import JoplinMCPConfig
+
 from .types import ImportedNote, ImportOptions, ImportResult
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,10 @@ class JoplinImportEngine:
         self._notebook_cache: Dict[str, str] = {}  # name -> id
         self._tag_cache: Dict[str, str] = {}  # name -> id
 
+        # Search may not index a newly created note before the next row arrives.
+        self._created_titles: set[tuple[Optional[str], str]] = set()
+        self._next_suffix: dict[tuple[Optional[str], str], int] = {}
+
     async def import_batch(
         self, notes: List[ImportedNote], options: ImportOptions
     ) -> ImportResult:
@@ -49,6 +54,8 @@ class JoplinImportEngine:
             ImportResult with comprehensive processing information
         """
         result = ImportResult()
+        self._created_titles.clear()
+        self._next_suffix.clear()
 
         # Input-level de-duplication to avoid importing identical notes twice
         # in a single run (e.g., same RAW + JEX content).
@@ -79,7 +86,7 @@ class JoplinImportEngine:
                     nb_key = norm(n.notebook)
                     t_key = norm(n.title)
                     key2 = (t_key, nb_key)
-                    if key2 in seen_title_nb:
+                    if key2 in seen_title_nb and options.handle_duplicates != "rename":
                         result.add_skip(n.title, "Duplicate in batch (same title in notebook)")
                         continue
                     seen_title_nb.add(key2)
@@ -224,7 +231,11 @@ class JoplinImportEngine:
             # Handle duplicate checking
             if options.handle_duplicates != "overwrite":
                 existing_id = await self._find_existing_note(note.title, notebook_id)
-                if existing_id:
+                created_in_batch = (
+                    options.handle_duplicates == "rename"
+                    and (notebook_id, note.title.casefold()) in self._created_titles
+                )
+                if existing_id or created_in_batch:
                     if options.handle_duplicates == "skip":
                         result.add_skip(note.title, "Note with same title exists")
                         # No new note created; do not count as success creation
@@ -246,6 +257,9 @@ class JoplinImportEngine:
             # add_note returns the note ID directly as a string
             if not note_id or not isinstance(note_id, str):
                 return False, "Failed to get note ID from creation response", None
+
+            if options.handle_duplicates == "rename":
+                self._created_titles.add((notebook_id, note.title.casefold()))
 
             # Handle tags
             if note.tags:
@@ -769,16 +783,17 @@ class JoplinImportEngine:
         Returns:
             Unique title
         """
-        counter = 1
+        key = (notebook_id, base_title.casefold())
+        counter = self._next_suffix.get(key, 1)
         while True:
             candidate_title = f"{base_title} ({counter})"
-            if not await self._find_existing_note(candidate_title, notebook_id):
+            if (
+                (notebook_id, candidate_title.casefold()) not in self._created_titles
+                and not await self._find_existing_note(candidate_title, notebook_id)
+            ):
+                self._next_suffix[key] = counter + 1
                 return candidate_title
             counter += 1
-
-            # Safety break to avoid infinite loop
-            if counter > 1000:
-                return f"{base_title} ({counter})"
 
     async def _update_note_timestamps(self, note_id: str, note: ImportedNote) -> None:
         """Update note timestamps if preserve_timestamps is enabled.

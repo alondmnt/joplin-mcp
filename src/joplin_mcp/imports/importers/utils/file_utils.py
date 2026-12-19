@@ -3,7 +3,8 @@
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
+
 
 # Define exceptions locally to avoid circular imports
 class ImportValidationError(Exception):
@@ -135,6 +136,22 @@ def get_file_metadata(file_path: Path) -> dict:
         ) from e
 
 
+def iter_import_directories(root: Path, recursive: bool = True) -> Iterator[tuple[Path, list[Path]]]:
+    """Use the same content tree for format detection and directory imports."""
+
+    def raise_error(error: OSError) -> None:
+        raise error
+
+    ignored = {"resources", ".git", ".svn", "__pycache__"}
+    for directory, dirs, names in os.walk(root, onerror=raise_error):
+        dirs[:] = [d for d in dirs if recursive and d.lower() not in ignored]
+        path = Path(directory)
+        files = [
+            path / name for name in names if name not in {".DS_Store", "Thumbs.db"}
+        ]
+        yield path, [file for file in files if file.is_file()]
+
+
 def scan_directory_for_files(
     directory_path: Path, 
     extensions: List[str], 
@@ -144,7 +161,7 @@ def scan_directory_for_files(
     
     Args:
         directory_path: Directory to scan
-        extensions: List of file extensions (without dots)
+        extensions: File extensions without dots. An empty list matches any file.
         recursive: Whether to scan recursively
         
     Returns:
@@ -153,14 +170,13 @@ def scan_directory_for_files(
     if not directory_path.exists() or not directory_path.is_dir():
         return []
     
-    files = []
-    glob_method = directory_path.rglob if recursive else directory_path.glob
-    
-    for extension in extensions:
-        pattern = f"*.{extension.lstrip('.')}"
-        files.extend(glob_method(pattern))
-    
-    return [f for f in files if f.is_file()]
+    suffixes = {f".{ext.lstrip('.').lower()}" for ext in extensions}
+    return [
+        file
+        for _, files in iter_import_directories(directory_path, recursive)
+        for file in files
+        if not suffixes or file.suffix.lower() in suffixes
+    ]
 
 
 def validate_directory_has_files(
@@ -184,13 +200,8 @@ def validate_directory_has_files(
     if not directory_path.is_dir():
         raise ImportValidationError(f"Path is not a directory: {directory_path}")
     
-    # Handle empty extensions (scan all files)
-    if not extensions:
-        files = [f for f in directory_path.rglob("*") if f.is_file()]
-        ext_str = "any"
-    else:
-        files = scan_directory_for_files(directory_path, extensions)
-        ext_str = ", ".join(f".{ext}" for ext in extensions)
+    files = scan_directory_for_files(directory_path, extensions)
+    ext_str = ", ".join(f".{ext}" for ext in extensions) or "any"
     
     if len(files) < min_files:
         raise ImportValidationError(

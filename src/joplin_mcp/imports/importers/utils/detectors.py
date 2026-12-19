@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from .file_utils import iter_import_directories
+
 
 def looks_like_raw_export(path: Path) -> bool:
     """Heuristically determine if a directory is a Joplin RAW export.
@@ -22,7 +24,11 @@ def looks_like_raw_export(path: Path) -> bool:
         if res_dir.exists() and res_dir.is_dir():
             try:
                 # Any markdown anywhere under this directory
-                if any(path.rglob("*.md")):
+                if any(
+                    file.suffix.lower() == ".md"
+                    for _, files in iter_import_directories(path)
+                    for file in files
+                ):
                     return True
             except Exception:
                 pass
