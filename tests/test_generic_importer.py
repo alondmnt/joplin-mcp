@@ -168,7 +168,7 @@ async def test_failed_raw_item_in_mixed_directory_is_reported(
 
     monkeypatch.setattr(RAWImporter, "_parse_md_file", fail_read)
     (tmp_path / "resources").mkdir()
-    (tmp_path / "broken.md").write_text("Failed item\n\nBody")
+    (tmp_path / "broken.md").write_text("Failed item\n\nBody\n\ntype_: 1")
     (tmp_path / "page.html").write_text("<h1>Page</h1><p>OK</p>")
     result = await import_tree(tmp_path)
     assert "STATUS: PARTIAL_SUCCESS" in result
@@ -326,3 +326,53 @@ async def test_jex_cleanup_after_engine_failure(tmp_path, client, monkeypatch):
     monkeypatch.setattr(tools.JoplinImportEngine, "import_batch", fail_batch)
     assert "simulated batch failure" in await import_tree(archive)
     assert extracted and not any(p.exists() for p in extracted)
+
+
+async def test_markdown_folders_with_resources_are_not_raw_notes(tmp_path, client):
+    for folder in ("A", "B"):
+        (tmp_path / folder / "resources").mkdir(parents=True)
+        (tmp_path / folder / "README.md").write_text(
+            f"# Overview\n\nBody {folder}\n\nNotes: good"
+        )
+    result = await import_tree(tmp_path)
+    assert "SKIPPED_ITEMS: 0\n" in result
+    assert {n.parent_id for n in client.notes.values()} == {"A", "B"}
+    assert all("Notes: good" in n.body for n in client.notes.values())
+
+
+async def test_overlapping_export_resource_ids_use_each_notes_own_file(
+    tmp_path, client
+):
+    rid = "e" * 32
+    filename = f"resources/{rid}.png"
+
+    def note(title, nid):
+        return f"{title}\n\n![art](:/{rid})\n\nid: {nid}\ntype_: 1".encode()
+
+    photo = note("Photo", "a" * 32)
+    (tmp_path / "resources").mkdir()
+    (tmp_path / filename).write_bytes(b"current")
+    (tmp_path / "photo.md").write_bytes(photo)
+    write_jex(
+        tmp_path / "backup.jex",
+        {
+            "photo.md": photo,
+            "other.md": note("Other", "b" * 32),
+            filename: b"backup",
+        },
+    )
+    ids = {b"current": "c" * 32, b"backup": "d" * 32}
+    client.get_resource.return_value = None
+    client.add_resource.side_effect = lambda filename: ids[Path(filename).read_bytes()]
+    result = await import_tree(tmp_path, attachment_handling="embed")
+    assert "SUCCESSFUL_IMPORTS: 2\n" in result
+    assert "SKIPPED_ITEMS: 1\n" in result
+    rewritten = {
+        client.notes[call.args[0]].title: call.kwargs["body"].strip()
+        for call in client.modify_note.call_args_list
+        if "body" in call.kwargs
+    }
+    assert rewritten == {
+        "Photo": f"![art](:/{ids[b'current']})",
+        "Other": f"![art](:/{ids[b'backup']})",
+    }

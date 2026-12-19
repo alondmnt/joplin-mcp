@@ -22,6 +22,7 @@ from .importers import (
 )
 from .importers.base import ImportProcessingError, ImportValidationError
 from .importers.utils import looks_like_raw_export
+from .importers.utils.detectors import has_raw_metadata
 from .importers.utils.file_utils import iter_import_directories
 from .types import ImportOptions, ImportResult
 
@@ -193,7 +194,7 @@ def detect_directory_format(directory_path: str) -> str:
         if directory != path and looks_like_raw_export(directory):
             return "generic"
         for file in files:
-            if raw_root and file.suffix.lower() != ".md":
+            if raw_root and (file.suffix.lower() != ".md" or not has_raw_metadata(file)):
                 return "generic"
             fmt = detect_file_format(str(file))
             if fmt in {"generic", "jex"}:

@@ -18,6 +18,7 @@ from .jex_importer import JEXImporter
 from .markdown_importer import MarkdownImporter
 from .raw_importer import RAWImporter
 from .utils import csv_to_markdown_table, looks_like_raw_export
+from .utils.detectors import has_raw_metadata
 from .utils.file_utils import iter_import_directories
 
 _FILE_IMPORTERS = {
@@ -94,9 +95,10 @@ class GenericImporter(BaseImporter):
                 try:
                     if raw_root is not None and file.suffix.lower() == ".md":
                         self.validate_file_comprehensive(file)
-                        raw_groups[raw_root].append(file)
-                    else:
-                        notes.extend(await self._parse_file(file, root))
+                        if has_raw_metadata(file):
+                            raw_groups[raw_root].append(file)
+                            continue
+                    notes.extend(await self._parse_file(file, root))
                 except Exception as exc:
                     record_error(file, exc)
 

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from joppy.client_api import ClientApi
@@ -324,52 +325,27 @@ class JoplinImportEngine:
         def has_scheme(href: str) -> bool:
             return re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", href) is not None
 
-        # Build resource id -> file path map for RAW/JEX, and upload map
-        res_dirs: List[str] = []
-        for rec in created_records:
-            d = rec.get("source_dir")
-            raw_dir = None
-            # Recover raw resources dir from note metadata if present
-            # It may not be recorded in created_records; try reading note metadata if needed
-            raw_dir = rec.get("raw_resources_dir")  # may be injected later
-            if raw_dir:
-                res_dirs.append(raw_dir)
-        # Additionally, we can pick up raw_resources_dir from note metadata by refetching one note if needed
-        # To keep it simple, we also scan for any 'resources' folders in source_dir siblings
-        res_file_map: Dict[str, str] = {}
-        res_file_map_ci: Dict[str, str] = {}
-        try:
-            from pathlib import Path as _P
-            seen_dirs = set()
-            for rec in created_records:
-                # Prefer explicit raw_resources_dir if present
-                rrd = rec.get("raw_resources_dir")
-                if rrd and rrd not in seen_dirs:
-                    seen_dirs.add(rrd)
-                    cand = _P(rrd)
-                    if cand.exists() and cand.is_dir():
-                        for fp in cand.glob("*.*"):
-                            res_file_map[fp.stem] = str(fp.resolve())
-                            res_file_map_ci[fp.stem.lower()] = str(fp.resolve())
-                # Otherwise try source_dir/resources
-                sd = rec.get("source_dir")
-                if sd and sd not in seen_dirs:
-                    p = _P(sd)
-                    cand = p / "resources"
-                    if cand.exists() and cand.is_dir():
-                        seen_dirs.add(str(cand))
-                        for fp in cand.glob("*.*"):
-                            res_file_map[fp.stem] = str(fp.resolve())
-                            res_file_map_ci[fp.stem.lower()] = str(fp.resolve())
-        except Exception:
-            pass
+        # An unpacked export and a backup can have different bytes for the
+        # same resource ID. Resolve IDs within the note's own export only.
+        resource_dirs: dict[Path, dict[str, str]] = {}
 
-        # Optionally filter by mode
+        def resource_files(record: Dict[str, str]) -> dict[str, str]:
+            if record.get("raw_resources_dir"):
+                directory = Path(record["raw_resources_dir"])
+            elif record.get("source_dir"):
+                directory = Path(record["source_dir"]) / "resources"
+            else:
+                return {}
+            if directory not in resource_dirs:
+                resource_dirs[directory] = {
+                    fp.stem.lower(): str(fp.resolve())
+                    for fp in directory.glob("*.*")
+                    if fp.is_file()
+                }
+            return resource_dirs[directory]
+
         attachment_mode = getattr(options, "attachment_handling", "link")
-
-        # Global caches of uploaded resources
-        uploaded_res_map: Dict[str, str] = {}         # old_id -> new_resource_id (RAW/JEX)
-        uploaded_path_map: Dict[str, str] = {}        # absolute fs path -> new_resource_id
+        uploaded_path_map: Dict[str, str] = {}
 
         # Iterate through created notes to rewrite bodies
         notes_modified = 0
@@ -391,19 +367,18 @@ class JoplinImportEngine:
                 new_body = body
 
                 # 0) RAW/JEX resources: upload and rewrite :/oldResourceId if we can resolve files
-                if attachment_mode == "embed" and res_file_map and body:
-                    # Collect IDs present
-                    candidates = set(m.group(1) for m in any_id_token_re.finditer(body))
-                    res_id_map: Dict[str, str] = {}
+                res_id_map: Dict[str, str] = {}
+                if attachment_mode == "embed" and body and ":/" in body:
+                    res_file_map = resource_files(rec)
+                    candidates = {m.group(1) for m in any_id_token_re.finditer(body)}
                     processed_rids: set[str] = set()
                     # Note IDs that will be handled by note-id mapping later
                     note_old_ids = set(id_map.keys()) if id_map else set()
                     for rid in candidates:
-                        # Use cache if available
-                        if rid in uploaded_res_map:
-                            res_id_map[rid] = uploaded_res_map[rid]
+                        fp = res_file_map.get(rid)
+                        if fp in uploaded_path_map:
+                            res_id_map[rid] = uploaded_path_map[fp]
                             continue
-                        fp = res_file_map.get(rid) or res_file_map_ci.get(rid.lower())
                         if not fp:
                             # No local file found for this ID. If it's a note ID, skip unresolved
                             if rid not in note_old_ids:
@@ -428,7 +403,7 @@ class JoplinImportEngine:
                                         remote_size = None
                                 if remote_size is not None and int(remote_size) == int(local_size):
                                     res_id_map[rid] = rid
-                                    uploaded_res_map[rid] = rid
+                                    uploaded_path_map[fp] = rid
                                     reused_count += 1
                                     continue
                             except Exception:
@@ -437,18 +412,18 @@ class JoplinImportEngine:
                             new_res_id = self.client.add_resource(filename=fp)
                             if isinstance(new_res_id, str) and new_res_id:
                                 res_id_map[rid] = new_res_id
-                                uploaded_res_map[rid] = new_res_id
+                                uploaded_path_map[fp] = new_res_id
                                 uploaded_count += 1
                         except Exception as e:
                             logger.warning(f"Failed to upload resource {rid} from {fp}: {e}")
                             continue
 
                     if res_id_map:
-                        def _sub_res(match: re.Match) -> str:
+                        def _sub_res(match: re.Match, resources=res_id_map) -> str:
                             prefix = match.group(1)
                             old_id = match.group(2)
                             anchor = match.group(3) or ""
-                            nr = res_id_map.get(old_id)
+                            nr = resources.get(old_id)
                             if nr and nr != old_id:
                                 return f"{prefix}(:/{nr}{anchor})"
                             return match.group(0)
@@ -462,12 +437,12 @@ class JoplinImportEngine:
 
                 # 1) Rewrite :/oldid links (both image and non-image) for notes
                 if id_map and body:
-                    def _sub_id(match: re.Match) -> str:
+                    def _sub_id(match: re.Match, resources=res_id_map) -> str:
                         prefix = match.group(1)
                         old_id = match.group(2)
                         anchor = match.group(3) or ""
                         # Do not override resource replacements
-                        if 'res_id_map' in locals() and old_id in res_id_map:
+                        if old_id in resources:
                             return match.group(0)
                         new_id = id_map.get(old_id)
                         if new_id and new_id != old_id:
