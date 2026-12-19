@@ -1,5 +1,6 @@
 """Tests for the import framework core components."""
 
+import sys
 from datetime import datetime
 from unittest.mock import Mock
 
@@ -7,6 +8,7 @@ import pytest
 
 from joplin_mcp.imports import JoplinImportEngine
 from joplin_mcp.imports.importers.base import BaseImporter, ImportValidationError
+from joplin_mcp.imports.importers.html_importer import HTMLImporter
 from joplin_mcp.imports import ImportedNote, ImportOptions, ImportResult
 
 
@@ -239,6 +241,19 @@ class TestBaseImporter:
 
         with pytest.raises(ImportValidationError, match="Source path does not exist"):
             importer.validate_source_exists("nonexistent_file.txt")
+
+
+class TestHTMLImporter:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dependency", ["bs4", "markdownify"])
+    async def test_directory_reports_missing_dependency(
+        self, tmp_path, monkeypatch, dependency
+    ):
+        (tmp_path / "note.html").write_text("<p>Note</p>", encoding="utf-8")
+        monkeypatch.setitem(sys.modules, dependency, None)
+
+        with pytest.raises(ImportError, match=dependency):
+            await HTMLImporter().parse(str(tmp_path))
 
 
 class TestJoplinImportEngine:

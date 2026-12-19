@@ -1,5 +1,6 @@
 """Tests for import utilities - file handling, content processing, timestamps, and detectors."""
 
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -400,6 +401,16 @@ class TestHtmlToMarkdown:
         html = "<style>hidden styles</style><script>hidden script</script ><p>Visible</p>"
 
         assert html_to_markdown(html) == "Visible"
+
+    @pytest.mark.parametrize("dependency", ["bs4", "markdownify"])
+    def test_missing_dependency_raises_instead_of_falling_back(
+        self, monkeypatch, dependency
+    ):
+        from joplin_mcp.imports.importers.utils.content_processors import html_to_markdown
+
+        monkeypatch.setitem(sys.modules, dependency, None)
+        with pytest.raises(ImportError, match=dependency):
+            html_to_markdown("<p>Note</p>")
 
     def test_handles_empty_html(self):
         """Should handle empty HTML gracefully."""

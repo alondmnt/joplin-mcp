@@ -77,6 +77,9 @@ class HTMLImporter(BaseImporter):
                     note = await self._parse_html_file(html_file)
                     if note:
                         all_notes.append(note)
+                except ImportError:
+                    # Missing conversion dependencies affect every file in the directory.
+                    raise
                 except Exception as e:
                     # Log error but continue with other files
                     logger.warning(f"Failed to parse {html_file}: {str(e)}")
