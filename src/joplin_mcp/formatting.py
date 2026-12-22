@@ -21,14 +21,26 @@ def get_item_emoji(item_type: ItemType) -> str:
     return emoji_map.get(item_type, "📄")
 
 
-def format_creation_success(item_type: ItemType, title: str, item_id: str) -> str:
-    """Format a standardized success message for creation operations optimized for LLM comprehension."""
+def format_creation_success(
+    item_type: ItemType, title: str, item_id: str, created: Optional[bool] = None
+) -> str:
+    """Format a standardized success message for creation operations optimized for LLM comprehension.
+
+    ``created`` is given only by a tool that can return an existing item instead
+    of creating one. It adds a ``CREATED:`` line, and ``False`` says that the item
+    already existed.
+    """
+    created_line = "" if created is None else f"\nCREATED: {str(created).lower()}"
+    if created is False:
+        message = "already exists in Joplin"
+    else:
+        message = "created successfully in Joplin"
     return f"""OPERATION: CREATE_{item_type.value.upper()}
 STATUS: SUCCESS
 ITEM_TYPE: {item_type.value}
 ITEM_ID: {item_id}
-TITLE: {title}
-MESSAGE: {item_type.value} created successfully in Joplin"""
+TITLE: {title}{created_line}
+MESSAGE: {item_type.value} {message}"""
 
 
 def format_update_success(

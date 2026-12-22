@@ -1,4 +1,5 @@
 """Tag tools for Joplin MCP."""
+import unicodedata
 from typing import Annotated, Dict, List, Tuple, Union
 
 from pydantic import Field
@@ -25,6 +26,15 @@ from joplin_mcp.fastmcp_server import (
 from joplin_mcp.notebook_utils import AllowlistDeniedError, validate_notebook_access
 
 # === TAG-NOTE BULK HELPERS ===
+
+
+def _normalize_tag_title(title: str) -> str:
+    """Normalize a tag title the way Joplin does before it saves a tag.
+
+    Joplin trims the title and converts it to Unicode NFC, so " work " is saved
+    as "work", and "cafe" followed by a combining accent is saved as "café".
+    """
+    return unicodedata.normalize("NFC", title.strip())
 
 
 def _resolve_tag_ids(client, tag_names: List[str]) -> Dict[str, str]:
@@ -133,20 +143,41 @@ async def list_tags(
 async def create_tag(
     title: Annotated[RequiredStringType, Field(description="Tag title")],
 ) -> str:
-    """Create a new tag.
+    """Create a new tag, or return the existing tag with the same title.
 
     Creates a new tag that can be applied to notes for categorization and organization.
+    If a tag with this title already exists (ignoring case), nothing is created and
+    the existing tag is returned, so the call is safe to repeat.
 
     Returns:
-        str: Success message with the created tag's title and unique ID.
+        str: Success message with the tag's title and unique ID. CREATED is true for
+        a new tag and false for an existing one.
 
     Examples:
         - create_tag("work") - Create a new tag named "work"
         - create_tag("important") - Create a new tag named "important"
     """
     client = get_joplin_client()
+
+    # Joplin rejects a second tag with the same title, so look for it first.
+    # Joplin trims the title and converts it to NFC before saving, so compare the
+    # titles in that form. Case is ignored, as tag_note does to resolve a tag name.
+    title = _normalize_tag_title(title)
+    existing = [
+        t
+        for t in client.get_all_tags(fields="id,title")
+        if _normalize_tag_title(getattr(t, "title", "")).lower() == title.lower()
+    ]
+    if len(existing) > 1:
+        ids = ", ".join(getattr(t, "id", "unknown") for t in existing)
+        raise ValueError(f"Multiple tags found with name '{title}' (IDs: {ids}).")
+    if existing:
+        return format_creation_success(
+            ItemType.tag, existing[0].title, existing[0].id, created=False
+        )
+
     tag = client.add_tag(title=title)
-    return format_creation_success(ItemType.tag, title, str(tag))
+    return format_creation_success(ItemType.tag, title, str(tag), created=True)
 
 
 @create_tool("update_tag", "Update tag")
