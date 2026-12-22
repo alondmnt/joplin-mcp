@@ -1,4 +1,5 @@
 """Tag tools for Joplin MCP."""
+import unicodedata
 from typing import Annotated, Dict, List, Tuple, Union
 
 from pydantic import Field
@@ -25,6 +26,15 @@ from joplin_mcp.fastmcp_server import (
 from joplin_mcp.notebook_utils import AllowlistDeniedError, validate_notebook_access
 
 # === TAG-NOTE BULK HELPERS ===
+
+
+def _normalize_tag_title(title: str) -> str:
+    """Normalize a tag title the way Joplin does before it saves a tag.
+
+    Joplin trims the title and converts it to Unicode NFC, so " work " is saved
+    as "work", and "cafe" followed by a combining accent is saved as "café".
+    """
+    return unicodedata.normalize("NFC", title.strip())
 
 
 def _resolve_tag_ids(client, tag_names: List[str]) -> Dict[str, str]:
@@ -150,11 +160,13 @@ async def create_tag(
     client = get_joplin_client()
 
     # Joplin rejects a second tag with the same title, so look for it first.
-    # Titles are compared without case, as tag_note does to resolve a tag name.
+    # Joplin trims the title and converts it to NFC before saving, so compare the
+    # titles in that form. Case is ignored, as tag_note does to resolve a tag name.
+    title = _normalize_tag_title(title)
     existing = [
         t
         for t in client.get_all_tags(fields="id,title")
-        if getattr(t, "title", "").lower() == title.lower()
+        if _normalize_tag_title(getattr(t, "title", "")).lower() == title.lower()
     ]
     if len(existing) > 1:
         ids = ", ".join(getattr(t, "id", "unknown") for t in existing)

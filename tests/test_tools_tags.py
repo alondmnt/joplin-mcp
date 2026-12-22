@@ -23,6 +23,11 @@ def _make_tag(tag_id: str, title: str):
     return t
 
 
+def _item_id(result: str) -> str:
+    """Return the ITEM_ID value from a tool response."""
+    return result.split("ITEM_ID: ")[1].split()[0]
+
+
 # === Tests for list_tags tool ===
 
 
@@ -132,6 +137,83 @@ class TestCreateTagTool:
         assert "CREATED: true" in first
         assert "ITEM_ID: new_tag_id_123" in second
         assert "CREATED: false" in second
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "title",
+        [" work ", "work\n", "\tWork  "],
+        ids=["spaces", "newline", "tab-and-case"],
+    )
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_title_with_surrounding_whitespace_finds_existing_tag(
+        self, mock_get_client, title
+    ):
+        """Joplin trims tag titles, so " work " is the existing "work" tag."""
+        from joplin_mcp.tools.tags import create_tag
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.return_value = [_make_tag("tag1", "work")]
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        result = await fn(title=title)
+
+        mock_client.add_tag.assert_not_called()
+        assert "ITEM_ID: tag1" in result
+        assert "CREATED: false" in result
+
+    @pytest.mark.asyncio
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_decomposed_unicode_finds_existing_tag(self, mock_get_client):
+        """Joplin saves titles in NFC, so "cafe" + U+0301 is the existing "café" tag."""
+        from joplin_mcp.tools.tags import create_tag
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.return_value = [_make_tag("tag1", "caf\u00e9")]
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        result = await fn(title="cafe\u0301")
+
+        mock_client.add_tag.assert_not_called()
+        assert "ITEM_ID: tag1" in result
+        assert "CREATED: false" in result
+
+    @pytest.mark.asyncio
+    @patch("joplin_mcp.tools.tags.get_joplin_client")
+    async def test_repeated_call_with_whitespace_and_decomposed_unicode(
+        self, mock_get_client
+    ):
+        """The maintainer's case: calling create_tag(" work ") twice, and the same
+        for a decomposed title, creates one tag and then returns it."""
+        from joplin_mcp.tools.tags import create_tag
+
+        tags = []
+
+        def add_tag(title):
+            # Joplin trims and normalizes the title before it saves the tag.
+            tag_id = f"id{len(tags)}"
+            tags.append(_make_tag(tag_id, title.strip()))
+            return tag_id
+
+        mock_client = MagicMock()
+        mock_client.get_all_tags.side_effect = lambda **kwargs: list(tags)
+        mock_client.add_tag.side_effect = add_tag
+        mock_get_client.return_value = mock_client
+
+        fn = _get_tool_fn(create_tag)
+        for title in (" work ", "cafe\u0301"):
+            first = await fn(title=title)
+            second = await fn(title=title)
+
+            assert "CREATED: true" in first
+            assert "CREATED: false" in second
+            assert _item_id(first) == _item_id(second)
+
+        assert [c.kwargs["title"] for c in mock_client.add_tag.call_args_list] == [
+            "work",
+            "caf\u00e9",
+        ]
 
     @pytest.mark.asyncio
     @patch("joplin_mcp.tools.tags.get_joplin_client")

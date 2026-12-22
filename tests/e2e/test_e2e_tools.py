@@ -364,6 +364,11 @@ async def test_e2e_tags_workflow(e2e_client):
     assert _extract_id(again) == _extract_id(tag_result)
     assert "CREATED: false" in again
 
+    # Joplin trims tag titles, so surrounding spaces find the same tag
+    padded = await _call(create_tag, title="  e2e-test-tag ")
+    assert _extract_id(padded) == _extract_id(tag_result)
+    assert "CREATED: false" in padded
+
     await _call(tag_note, note_id=note_id, tag_name="e2e-test-tag")
 
     # Verify tag is applied
